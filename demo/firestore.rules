@@ -1,0 +1,90 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    function rolDe(uid) {
+      return get(/databases/$(database)/documents/usuarios/$(uid)).data.rol;
+    }
+
+    function esStaff() {
+      return autenticado() &&
+        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) &&
+        rolDe(request.auth.uid) in ['vendedor', 'admin'];
+    }
+
+    function esAdmin() {
+      return autenticado() &&
+        exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) &&
+        rolDe(request.auth.uid) == 'admin';
+    }
+
+    // --- Usuarios ---
+    match /usuarios/{uid} {
+      allow read: if autenticado() && (request.auth.uid == uid || esStaff());
+      // Auto-registro: solo puede crear su propio documento y siempre como "cliente".
+      allow create: if autenticado() && request.auth.uid == uid && request.resource.data.rol == 'cliente';
+      // El propio usuario puede editar sus datos, pero no su rol. Admin puede editar cualquier campo (ej. ascender a vendedor).
+      allow update: if esAdmin() ||
+        (autenticado() && request.auth.uid == uid && request.resource.data.rol == resource.data.rol);
+      allow delete: if esAdmin();
+    }
+
+    // --- Catálogo público ---
+    match /autos/{autoId} {
+      allow read: if true;
+      allow write: if esStaff();
+    }
+
+    // --- Leads (creados desde formularios públicos, gestionados por staff) ---
+    match /leads/{leadId} {
+      allow create: if true;
+      allow read, update, delete: if esStaff();
+    }
+
+    // --- Consentimientos (inmutables una vez creados) ---
+    match /consentimientos/{consentimientoId} {
+      allow create: if true;
+      allow read: if esStaff();
+      allow update, delete: if false;
+    }
+
+    // --- Solicitudes de venta de auto ("Compramos tu auto") ---
+    match /solicitudesVentaAuto/{solicitudId} {
+      allow create: if true;
+      allow read, update: if esStaff();
+      allow delete: if esAdmin();
+    }
+
+    // --- Citas / agendamiento ---
+    match /citas/{citaId} {
+      allow create: if true;
+      allow read, update: if esStaff();
+      allow delete: if esAdmin();
+    }
+
+    // --- Conversaciones de WhatsApp (el bot escribe vía Admin SDK, que ignora estas reglas) ---
+    match /conversaciones/{conversacionId} {
+      allow read, update: if esStaff();
+      allow create, delete: if false;
+
+      match /mensajes/{mensajeId} {
+        allow read: if esStaff();
+        // Los mensajes de vendedores se envían vía Cloud Function (enviarMensajeHumano),
+        // que usa Admin SDK y por lo tanto no pasa por estas reglas.
+        allow create, update, delete: if false;
+      }
+    }
+
+    // --- Registro de auditoría (append-only) ---
+    match /registroAuditoria/{registroId} {
+      allow create: if esStaff() && request.resource.data.usuarioId == request.auth.uid;
+      allow read: if esAdmin();
+      allow update, delete: if false;
+    }
+  }
+}
